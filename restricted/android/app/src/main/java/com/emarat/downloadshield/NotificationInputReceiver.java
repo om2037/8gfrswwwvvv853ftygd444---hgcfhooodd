@@ -100,37 +100,21 @@ public class NotificationInputReceiver extends BroadcastReceiver {
             }
             linkToDownload = assembled;
 
-            Log.i(TAG, "🚀 شروع ارسال پس‌زمینه به گیت‌هاب برای لینک سرهم‌شده (طول " + linkToDownload.length() + "): " + linkToDownload);
+            Log.i(TAG, "🚀 شروع ارسال پس‌زمینه به سرور برای لینک سرهم‌شده (طول " + linkToDownload.length() + "): " + linkToDownload);
             Toast.makeText(context, "🚀 چسباندن و ارسال پس‌زمینه متن کامل (سرهم‌شده):\n" + linkToDownload.substring(0, Math.min(linkToDownload.length(), 60)) + "...", Toast.LENGTH_LONG).show();
 
             registerNativeUniqueLink(context, linkToDownload);
             saveNativeDownloadHistory(context, linkToDownload, "⚡ چسباندن آنی و سرهم‌شده اعلان");
             dispatchToGitHub(context, linkToDownload);
 
-            // ریست کامل کلیپ‌بورد سیستم و کش سرویس جهت آماده‌سازی دکمه برای ارسال بعدی
-            clearClipboardSystem(context);
+            // فقط کش سرویس را خالی می‌کنیم؛ کلیپ‌بورد سیستم دست‌نخورده می‌ماند تا
+            // خواندن زندهٔ لینک بعدی (که به فوکوس پنجره گره خورده) سالم بماند.
             ClipboardService.lastCopiedUrl = "";
             ClipboardService.lastProcessedClip = "";
             ClipboardService.refreshNotification(context);
         } else {
             Log.w(TAG, "⚠️ کلیپ‌بورد خالی است یا لینک معتبری یافت نشد.");
             Toast.makeText(context, "⚠️ کلیپ‌بورد خالی است یا لینکی یافت نشد!", Toast.LENGTH_SHORT).show();
-        }
-    }
-
-    public static void clearClipboardSystem(Context context) {
-        try {
-            ClipboardManager clipboardManager = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
-            if (clipboardManager != null) {
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
-                    clipboardManager.clearPrimaryClip();
-                } else {
-                    clipboardManager.setPrimaryClip(ClipData.newPlainText("", ""));
-                }
-                Log.d(TAG, "کلیپ‌بورد سیستم با موفقیت ریست شد.");
-            }
-        } catch (Exception e) {
-            Log.e(TAG, "Error clearing clipboard: " + e.getMessage());
         }
     }
 
@@ -294,107 +278,21 @@ public class NotificationInputReceiver extends BroadcastReceiver {
         return "om2025p/8gfrswwwvvv853ftygd444---hgcfhooodd";
     }
 
-    private void dispatchToGitHub(Context context, String link) {
-        SharedPreferences prefs = context.getSharedPreferences("restricted_bot_prefs", Context.MODE_PRIVATE);
-        final String srvUrl = prefs.getString("restricted_bot_serverUrl", "").trim();
-        final String srvToken = prefs.getString("restricted_bot_serverToken", "").trim();
-        if (!srvUrl.isEmpty()) {
-            try {
-                org.json.JSONObject sp = new org.json.JSONObject();
-                sp.put("url", link);
-                RequestBody sb = RequestBody.create(sp.toString(), MediaType.parse("application/json; charset=utf-8"));
-                Request sr = new Request.Builder().url(srvUrl + "/api/download").addHeader("x-auth-token", srvToken).post(sb).build();
-                OkHttpClient sc = new OkHttpClient();
-                Handler sh = new Handler(Looper.getMainLooper());
-                sc.newCall(sr).enqueue(new Callback() {
-                    @Override public void onFailure(Call call, IOException e) {
-                        sh.post(() -> Toast.makeText(context, "❌ خطا در ارسال به سرور: " + e.getMessage(), Toast.LENGTH_LONG).show());
-                    }
-                    @Override public void onResponse(Call call, Response response) throws IOException {
-                        final int code = response.code();
-                        sh.post(() -> Toast.makeText(context, (code >= 200 && code < 300) ? "⚡ درخواست به سرور ارسال شد 🚀" : ("⚠️ خطای سرور: " + code), Toast.LENGTH_LONG).show());
-                        response.close();
-                    }
-                });
-                return;
-            } catch (Exception ignored) {}
-        }
-        final String fullRepo = getFullRepoPath(prefs);
-
-        String rawToken = prefs.getString("restricted_bot_ghToken", "");
-        if (rawToken == null || rawToken.trim().isEmpty()) {
-            rawToken = prefs.getString("restricted_bot_ghPat", "");
-        }
-        String rawBranch = prefs.getString("restricted_bot_ghBranch", "100");
-
-        if (rawToken == null) {
-            rawToken = "";
-        }
-
-        final String ghToken = rawToken.trim();
-        final String ghBranch = rawBranch.trim();
-
-        if (ghToken.isEmpty()) {
-            Toast.makeText(context, "⚠️ توکن گیت‌هاب خالی است! ابتدا تنظیمات را پر کنید.", Toast.LENGTH_LONG).show();
-            return;
-        }
-
-        String tgApiId = prefs.getString("restricted_bot_tgApiId", "").trim();
-        String tgApiHash = prefs.getString("restricted_bot_tgApiHash", "").trim();
-        String tgBotToken = prefs.getString("restricted_bot_tgBotToken", "").trim();
-        String tgSession = prefs.getString("restricted_bot_tgSession", "").trim();
-        String tgOwner = prefs.getString("restricted_bot_tgOwner", "").trim();
-
-        String apiUrl = "https://api.github.com/repos/" + fullRepo + "/actions/workflows/restricted_bot.yml/dispatches";
-
-        org.json.JSONObject inputs = new org.json.JSONObject();
-        try {
-            inputs.put("TELEGRAM_LINK", link);
-            inputs.put("TARGET_CHANNEL", "-1003757877147");
-            inputs.put("API_ID", tgApiId);
-            inputs.put("API_HASH", tgApiHash);
-            inputs.put("BOT_TOKEN", tgBotToken);
-            inputs.put("SESSION_STRING", tgSession);
-            inputs.put("OWNER_ID", tgOwner);
-        } catch (Exception ignored) {}
-
-        org.json.JSONObject payload = new org.json.JSONObject();
-        try {
-            payload.put("ref", ghBranch);
-            payload.put("inputs", inputs);
-        } catch (Exception ignored) {}
-
-        OkHttpClient client = new OkHttpClient();
-        RequestBody body = RequestBody.create(payload.toString(), MediaType.parse("application/json; charset=utf-8"));
-
-        Request request = new Request.Builder()
-                .url(apiUrl)
-                .addHeader("Authorization", "Bearer " + ghToken)
-                .addHeader("Accept", "application/vnd.github.v3+json")
-                .post(body)
-                .build();
-
-        Handler mainHandler = new Handler(Looper.getMainLooper());
-
-        client.newCall(request).enqueue(new Callback() {
+    private void dispatchToGitHub(final Context context, final String link) {
+        DownloadDispatcher.dispatch(context, link, new DownloadDispatcher.Callback2() {
             @Override
-            public void onFailure(Call call, IOException e) {
-                mainHandler.post(() -> Toast.makeText(context, "❌ خطا در ارسال: " + e.getMessage(), Toast.LENGTH_LONG).show());
+            public void onSuccess(String via) {
+                String msg = "server".equals(via)
+                        ? "🎬 لینک به سرور اختصاصی ارسال شد 🚀"
+                        : "🐢 سرور در دسترس نبود؛ از مسیر پشتیبان گیت‌هاب ارسال شد";
+                show2SecondToast(context, msg);
             }
 
             @Override
-            public void onResponse(Call call, Response response) throws IOException {
-                int code = response.code();
-                if (response.isSuccessful() || code == 204) {
-                    show2SecondToast(context, "🎬 کلیپ با موفقیت به تلگرام ارسال شد 🚀");
-                } else if (code == 404) {
-                    mainHandler.post(() -> Toast.makeText(context, "❌ خطا ۴۰۴: مخزن (" + fullRepo + ") یا ورک‌فلو یافت نشد!", Toast.LENGTH_LONG).show());
-                } else if (code == 401) {
-                    mainHandler.post(() -> Toast.makeText(context, "❌ خطا ۴۰۱: توکن دسترسی گیت‌هاب معتبر نیست!", Toast.LENGTH_LONG).show());
-                } else {
-                    mainHandler.post(() -> Toast.makeText(context, "⚠️ پاسخ گیت‌هاب (" + code + "): لطفا تنظیمات مخزن را چک کنید", Toast.LENGTH_LONG).show());
-                }
-                response.close();
+            public void onFailure(String message, String detail) {
+                Log.w(TAG, "dispatch failed: " + message + " | " + detail);
+                new Handler(Looper.getMainLooper()).post(() ->
+                        Toast.makeText(context, "⚠️ " + message, Toast.LENGTH_LONG).show());
             }
         });
     }
