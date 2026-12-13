@@ -408,6 +408,30 @@ public class MainActivity extends AppCompatActivity {
 
     private void dispatchToGitHub(String link, String historyId) {
         SharedPreferences prefs = getSharedPreferences("restricted_bot_prefs", MODE_PRIVATE);
+        final String srvUrl = prefs.getString("restricted_bot_serverUrl", "").trim();
+        final String srvToken = prefs.getString("restricted_bot_serverToken", "").trim();
+        if (!srvUrl.isEmpty()) {
+            try {
+                JSONObject sp = new JSONObject();
+                sp.put("url", link);
+                RequestBody sb = RequestBody.create(sp.toString(), MediaType.parse("application/json; charset=utf-8"));
+                Request sr = new Request.Builder().url(srvUrl + "/api/download").addHeader("x-auth-token", srvToken).addHeader("Content-Type", "application/json").post(sb).build();
+                httpClient.newCall(sr).enqueue(new Callback() {
+                    @Override public void onFailure(Call call, IOException e) {
+                        mainHandler.post(() -> { Toast.makeText(MainActivity.this, "❌ خطا در ارسال به سرور: " + e.getMessage(), Toast.LENGTH_LONG).show(); updateHistoryItemStatus(historyId, "failed", "❌ خطا در اتصال به سرور", e.getMessage()); });
+                    }
+                    @Override public void onResponse(Call call, Response response) throws IOException {
+                        final int code = response.code(); final boolean ok = response.isSuccessful();
+                        mainHandler.post(() -> {
+                            if (ok) { Toast.makeText(MainActivity.this, "⚡ درخواست به سرور ارسال شد (در حال دانلود...)", Toast.LENGTH_SHORT).show(); isMonitoringServerForCompletion = true; updateHistoryItemStatus(historyId, "in_progress", "⚡ در حال دانلود در سرور...", null); checkServerStatus(); }
+                            else { Toast.makeText(MainActivity.this, "⚠️ خطای سرور کد " + code, Toast.LENGTH_LONG).show(); updateHistoryItemStatus(historyId, "failed", "❌ خطای سرور " + code, null); }
+                        });
+                        response.close();
+                    }
+                });
+                return;
+            } catch (Exception ignored) {}
+        }
         final String fullRepo = NotificationInputReceiver.getFullRepoPath(prefs);
 
         String rawToken = prefs.getString("restricted_bot_ghToken", "");
@@ -489,6 +513,32 @@ public class MainActivity extends AppCompatActivity {
 
     private void checkServerStatus() {
         SharedPreferences prefs = getSharedPreferences("restricted_bot_prefs", MODE_PRIVATE);
+        final String srvUrl = prefs.getString("restricted_bot_serverUrl", "").trim();
+        final String srvToken = prefs.getString("restricted_bot_serverToken", "").trim();
+        if (!srvUrl.isEmpty()) {
+            Request sr = new Request.Builder().url(srvUrl + "/api/status").addHeader("x-auth-token", srvToken).get().build();
+            httpClient.newCall(sr).enqueue(new Callback() {
+                @Override public void onFailure(Call call, IOException e) {
+                    mainHandler.post(() -> { tvServerStatus.setText("خطای شبکه ❌"); tvServerStatus.setTextColor(0xFFEF4444); });
+                }
+                @Override public void onResponse(Call call, Response response) throws IOException {
+                    if (response.isSuccessful() && response.body() != null) {
+                        try {
+                            JSONObject d = new JSONObject(response.body().string());
+                            final String st = d.optString("status");
+                            final boolean cl = d.optBoolean("clients", false);
+                            mainHandler.post(() -> {
+                                if (!cl) { tvServerStatus.setText("کلاینت آماده نیست"); tvServerStatus.setTextColor(0xFFEF4444); }
+                                else if ("running".equals(st)) { isMonitoringServerForCompletion = true; tvServerStatus.setText("در حال دانلود / پردازش ⚡"); tvServerStatus.setTextColor(0xFF0284C7); }
+                                else { tvServerStatus.setText("آماده به کار (سرور فعال) ✅"); tvServerStatus.setTextColor(0xFF16A34A); }
+                            });
+                        } catch (Exception ignored) {}
+                    }
+                    response.close();
+                }
+            });
+            return;
+        }
         final String fullRepo = NotificationInputReceiver.getFullRepoPath(prefs);
         String rawToken = prefs.getString("restricted_bot_ghToken", "");
         if (rawToken == null || rawToken.trim().isEmpty()) {

@@ -706,6 +706,21 @@
                         </div>
                     </div>
 
+                    <!-- سرور دانلود (Railway API) -->
+                    <div style="border: 1px solid #bbf7d0; padding: 14px; border-radius: 16px; background: #f0fdf4; margin-top: 5px;">
+                        <h4 style="margin: 0 0 12px 0; font-size: 0.88rem; color: #16a34a;">🛰️ سرور دانلود (Railway API):</h4>
+                        <div class="form-grid">
+                            <div class="input-group">
+                                <label class="input-label">آدرس سرور (Server URL):</label>
+                                <input type="text" id="serverUrl" class="input-field" placeholder="https://..." style="direction: ltr;" value="https://emarat-bot-production.up.railway.app">
+                            </div>
+                            <div class="input-group">
+                                <label class="input-label">توکن سرور (SERVER_TOKEN):</label>
+                                <input type="password" id="serverToken" class="input-field" placeholder="توکن API سرور" style="direction: ltr;">
+                            </div>
+                        </div>
+                    </div>
+
                     <!-- متغیرهای ربات تلگرام -->
                     <div style="border: 1px solid #e2e8f0; padding: 14px; border-radius: 16px; background: #f8fafc; margin-top: 5px;">
                         <h4 style="margin: 0 0 12px 0; font-size: 0.88rem; color: var(--accent-purple);">🤖 شناسه‌های تلگرام ربات:</h4>
@@ -836,10 +851,108 @@
         // دکمه‌ها و المان‌ها
         const inputs = [
             'ghOwner', 'ghRepo', 'ghPat', 'ghBranch',
-            'tgApiId', 'tgApiHash', 'tgBotToken', 'tgSession', 'tgOwner'
+            'tgApiId', 'tgApiHash', 'tgBotToken', 'tgSession', 'tgOwner',
+            'serverUrl', 'serverToken'
         ];
 
         let activeRunId = null; // ذخیره شناسه آخرین ورک‌فلو جهت توقف فوری
+        // ===== Server (Railway API) integration =====
+        function serverBase() {
+            var el = document.getElementById('serverUrl');
+            var v = (el && el.value ? el.value : (localStorage.getItem('restricted_bot_serverUrl') || '')).trim();
+            return v.replace(/\/+$/, '');
+        }
+        function serverTokenVal() {
+            var el = document.getElementById('serverToken');
+            var v = (el && el.value ? el.value : (localStorage.getItem('restricted_bot_serverToken') || '')).trim();
+            return v;
+        }
+        function apiHeaders() { return { 'Content-Type': 'application/json', 'x-auth-token': serverTokenVal() }; }
+        function updateServerBadges(dotClass, text) {
+            var b1 = document.getElementById('workflowStatus1'), t1 = document.getElementById('statusText1');
+            var b2 = document.getElementById('workflowStatus2'), t2 = document.getElementById('statusText2');
+            if (b1 && t1 && b1.querySelector('.status-dot')) { b1.querySelector('.status-dot').className = "status-dot " + dotClass; t1.innerText = text; }
+            if (b2 && t2 && b2.querySelector('.status-dot')) { b2.querySelector('.status-dot').className = "status-dot " + dotClass; t2.innerText = text; }
+        }
+        async function fetchApiStatus() {
+            var base = serverBase();
+            try {
+                var r = await fetch(base + '/api/status', { headers: apiHeaders() });
+                if (!r.ok) { updateServerBadges('failed', 'خطا در اتصال به سرور (' + r.status + ')'); return; }
+                var d = await r.json();
+                if (d.clients === false) { updateServerBadges('failed', 'کلاینت تلگرام آماده نیست'); return; }
+                if (d.status === 'running') { updateServerBadges('in_progress', 'در حال دانلود / پردازش ⚡'); }
+                else if (d.status === 'error') { updateServerBadges('failed', 'آخرین کار ناموفق ❌'); }
+                else { updateServerBadges('completed', 'آماده به کار (سرور فعال) ✅'); }
+            } catch (e) { updateServerBadges('failed', 'عدم اتصال به سرور'); }
+        }
+        async function cancelApi() {
+            try { var r = await fetch(serverBase() + '/api/cancel', { method: 'POST', headers: apiHeaders() }); var d = await r.json(); return !!d.ok; } catch (e) { return false; }
+        }
+        function pollApiLogs() {
+            if (window._apiLogTimer) clearInterval(window._apiLogTimer);
+            var cursor = 0;
+            window._apiLogTimer = setInterval(async function () {
+                try {
+                    var r = await fetch(serverBase() + '/api/logs?since=' + cursor, { headers: apiHeaders() });
+                    if (!r.ok) return;
+                    var d = await r.json();
+                    if (d.next) cursor = d.next;
+                    (d.lines || []).forEach(function (l) {
+                        var m = (l && (l.msg || l.message || l.line || l.text)) || '';
+                        if (m) { logDebug(m); logDlDebug(m); }
+                    });
+                } catch (e) {}
+            }, 2500);
+        }
+        async function triggerApi(downloadLink, targetHistoryId, customWorkflow, isDiscoveryMode) {
+            var base = serverBase();
+            if (!base) return false;
+            if (!serverTokenVal()) { showToast('⚠️ توکن سرور (SERVER_TOKEN) را وارد کنید!'); logDebug('توکن سرور خالی است.', 'error'); return false; }
+            if (downloadLink && String(downloadLink).indexOf('search:') === 0) {
+                showToast('⚠️ جستجوی عمیق در حالت سرور پشتیبانی نمی‌شود.');
+                return false;
+            }
+            if (!downloadLink && !customWorkflow) { await fetchApiStatus(); showToast('✅ سرور آنلاین است و آماده است'); return true; }
+            var endpoint = '/api/download';
+            var body = { url: downloadLink || '' };
+            if (customWorkflow === 'zip_extractor.yml') { endpoint = '/api/zip'; }
+            else if (customWorkflow === 'gallery_extractor.yml') {
+                endpoint = '/api/gallery';
+                body = { url: downloadLink || '',
+                    startPart: (document.getElementById('galleryStartPartInput') ? sanitizeString(document.getElementById('galleryStartPartInput').value) : '1'),
+                    sortMode: (document.getElementById('gallerySortModeSelect') ? sanitizeString(document.getElementById('gallerySortModeSelect').value) : 'newest'),
+                    customDb: (document.getElementById('galleryCustomDbInput') ? sanitizeString(document.getElementById('galleryCustomDbInput').value) : ''),
+                    discovery: !!isDiscoveryMode,
+                    targetChannel: (document.getElementById('galleryTargetChannelInput') ? sanitizeString(document.getElementById('galleryTargetChannelInput').value) : '-1004389912148') };
+            } else if (downloadLink && /^https?:\/\/(t|telegram)\.me\/[A-Za-z0-9_+]{3,}\/?$/.test(downloadLink)) {
+                endpoint = '/api/channel';
+                body = { url: downloadLink };
+            }
+            logDebug('📡 ارسال درخواست به سرور: ' + base + endpoint);
+            logDlDebug('📡 درخواست به سرور: ' + base + endpoint + ' | ' + JSON.stringify(body));
+            try {
+                var r = await fetch(base + endpoint, { method: 'POST', headers: apiHeaders(), body: JSON.stringify(body) });
+                var txt = await r.text(); var d = {}; try { d = JSON.parse(txt); } catch (e) {}
+                if (r.ok) {
+                    showToast('📥 درخواست به سرور ارسال شد! تلگرامتان را چک کنید.');
+                    logDebug('سرور درخواست را پذیرفت (HTTP ' + r.status + ').', 'success');
+                    pollApiLogs();
+                    setTimeout(fetchApiStatus, 2000);
+                    return true;
+                }
+                var msg = d.detail || d.error || ('HTTP ' + r.status);
+                showToast('❌ خطای سرور: ' + msg);
+                logDebug('خطای سرور: ' + msg, 'error');
+                return { success: false, errorMessage: msg, statusCode: r.status };
+            } catch (e) {
+                showToast('❌ عدم اتصال به سرور');
+                logDebug('خطای شبکه به سرور: ' + e.message, 'error');
+                return false;
+            }
+        }
+        // ===== end Server integration =====
+
 
         // مدیریت تغییر تب‌ها
         function switchTab(tabNum) {
@@ -1224,6 +1337,7 @@
 
         // دریافت وضعیت گیت هاب به صورت داینامیک
         async function fetchGitHubStatus() {
+            if (serverBase()) { return await fetchApiStatus(); }
             const owner = sanitizeString(document.getElementById('ghOwner').value);
             const repo = sanitizeString(document.getElementById('ghRepo').value);
             const pat = sanitizeString(document.getElementById('ghPat').value);
@@ -1500,6 +1614,7 @@
         // صدور دستور شروع سرور یا دانلود یا سرچ
         async function triggerWorkflow(downloadLink = null, targetHistoryId = null) {
             syncNativeAndroidConfig();
+            if (serverBase()) { return await triggerApi(downloadLink, targetHistoryId); }
 
             const owner = sanitizeString(document.getElementById('ghOwner').value);
             const repo = sanitizeString(document.getElementById('ghRepo').value);
@@ -1705,6 +1820,7 @@
         document.getElementById('btnLaunchServer').onclick = () => triggerWorkflow();
 
         document.getElementById('btnStopServer').onclick = async () => {
+            if (serverBase()) { const ok = await cancelApi(); showToast(ok ? '🛑 سرور خاموش شد' : '⚠️ کاری در حال اجرا نیست'); return; }
             const owner = sanitizeString(document.getElementById('ghOwner').value);
             const repo = sanitizeString(document.getElementById('ghRepo').value);
             const pat = sanitizeString(document.getElementById('ghPat').value);

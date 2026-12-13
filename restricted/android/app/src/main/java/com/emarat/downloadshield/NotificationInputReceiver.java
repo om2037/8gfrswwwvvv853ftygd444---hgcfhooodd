@@ -296,6 +296,29 @@ public class NotificationInputReceiver extends BroadcastReceiver {
 
     private void dispatchToGitHub(Context context, String link) {
         SharedPreferences prefs = context.getSharedPreferences("restricted_bot_prefs", Context.MODE_PRIVATE);
+        final String srvUrl = prefs.getString("restricted_bot_serverUrl", "").trim();
+        final String srvToken = prefs.getString("restricted_bot_serverToken", "").trim();
+        if (!srvUrl.isEmpty()) {
+            try {
+                org.json.JSONObject sp = new org.json.JSONObject();
+                sp.put("url", link);
+                RequestBody sb = RequestBody.create(sp.toString(), MediaType.parse("application/json; charset=utf-8"));
+                Request sr = new Request.Builder().url(srvUrl + "/api/download").addHeader("x-auth-token", srvToken).post(sb).build();
+                OkHttpClient sc = new OkHttpClient();
+                Handler sh = new Handler(Looper.getMainLooper());
+                sc.newCall(sr).enqueue(new Callback() {
+                    @Override public void onFailure(Call call, IOException e) {
+                        sh.post(() -> Toast.makeText(context, "❌ خطا در ارسال به سرور: " + e.getMessage(), Toast.LENGTH_LONG).show());
+                    }
+                    @Override public void onResponse(Call call, Response response) throws IOException {
+                        final int code = response.code();
+                        sh.post(() -> Toast.makeText(context, (code >= 200 && code < 300) ? "⚡ درخواست به سرور ارسال شد 🚀" : ("⚠️ خطای سرور: " + code), Toast.LENGTH_LONG).show());
+                        response.close();
+                    }
+                });
+                return;
+            } catch (Exception ignored) {}
+        }
         final String fullRepo = getFullRepoPath(prefs);
 
         String rawToken = prefs.getString("restricted_bot_ghToken", "");
